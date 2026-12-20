@@ -67,7 +67,7 @@ import javax.crypto.spec.SecretKeySpec;
 // type ramp (28/20/14/12), 4dp spacing grid, light + dark token sets.
 public class MainActivity extends Activity {
     static final int PICK_LOGINS = 1, PICK_KEY = 2, SAVE_CSV = 3, SAVE_TXT = 4,
-            PICK_COOKIES = 5, PICK_SESSION = 6, SAVE_COOKIES = 7, SAVE_LINKS = 8;
+            PICK_COOKIES = 5, PICK_SESSION = 6, SAVE_COOKIES = 7, SAVE_LINKS = 8, SAVE_COOKIES_JSON = 9;
     Uri loginsUri, keyUri;
     EditText passBox;
     TextView status, loginsState, keyState, resultsTitle;
@@ -466,6 +466,19 @@ public class MainActivity extends Activity {
         exp.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { saveCookies(); } });
         c.addView(exp);
+        Button expJson = secondaryButton("حفظ cookies.json  —  صيغة Brave / EditThisCookie / Cookie-Editor");
+        LinearLayout.LayoutParams lpj = fullBtn(); lpj.topMargin = dp(8);
+        expJson.setLayoutParams(lpj);
+        expJson.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { saveCookiesJson(); } });
+        c.addView(expJson);
+        TextView how = caption("طريقة الاستيراد الآمنة في Brave:\n"
+                + "١) Brave لا يستورد الكوكيز مباشرة؛ تحتاج إضافة استيراد، والإضافة ترى كل كوكيزك فهي خطر حقيقي.\n"
+                + "٢) استخدم فقط إضافة مفتوحة المصدر معروفة وموثقة (مثل Cookie-Editor) من متجر Chrome الرسمي، وراجع صلاحياتها، ولا تثبت أي إضافة عشوائية.\n"
+                + "٣) افتح موقعاً واحداً، استورد cookies.json من الإضافة، حدّث الصفحة، وكرر لكل موقع.\n"
+                + "٤) بعد الانتهاء: احذف cookies.json وcookies.txt من الهاتف والكمبيوتر وسلة المحذوفات، وفكّر في حذف الإضافة نفسها.\n"
+                + "٥) الجلسة قد تكون منتهية أو ملغاة من الموقع، فلا ضمان لفتح الحساب.");
+        c.addView(how);
         Button links = secondaryButton("حفظ links.txt  —  روابط المواقع والتبويبات");
         LinearLayout.LayoutParams lp = fullBtn(); lp.topMargin = dp(8);
         links.setLayoutParams(lp);
@@ -488,6 +501,13 @@ public class MainActivity extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain");
         i.putExtra(Intent.EXTRA_TITLE, "cookies.txt");
         startActivityForResult(i, SAVE_COOKIES);
+    }
+    void saveCookiesJson() {
+        if (cookieRows == null || cookieRows.isEmpty()) { toast("اختر cookies.sqlite أولاً"); return; }
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "cookies.json");
+        startActivityForResult(i, SAVE_COOKIES_JSON);
     }
     void saveLinks() {
         if ((cookieRows == null || cookieRows.isEmpty())
@@ -517,7 +537,7 @@ public class MainActivity extends Activity {
         cookiesState.setText("✓ " + cookieRows.size() + " كوكي");
         cookiesState.setTextColor(SUCCESS);
         showCookies();
-        status.setText("تم استيراد " + cookieRows.size() + " كوكي محلياً. صدّر cookies.txt ثم links.txt.");
+        status.setText("تم استيراد " + cookieRows.size() + " كوكي محلياً. صدّر cookies.json لـBrave أو cookies.txt ثم links.txt.");
     }
 
     void importSession(Uri uri) throws Exception {
@@ -587,6 +607,32 @@ public class MainActivity extends Activity {
               .append(exp).append('\t').append(r[1]).append('\t').append(r[2]).append('\n');
         }
         return sb.toString();
+    }
+
+    // EditThisCookie / Cookie-Editor JSON array format for Chromium/Brave
+    // cookie import extensions. Expired cookies are skipped.
+    String buildCookiesJson() throws Exception {
+        long now = System.currentTimeMillis() / 1000;
+        JSONArray arr = new JSONArray();
+        for (String[] r : cookieRows) {
+            long exp = Long.parseLong(r[4]);
+            if (exp <= now) continue;
+            String host = r[0];
+            boolean hostOnly = !host.startsWith(".");
+            JSONObject o = new JSONObject();
+            o.put("name", r[1]);
+            o.put("value", r[2]);
+            o.put("domain", host);
+            o.put("path", r[3].isEmpty() ? "/" : r[3]);
+            o.put("secure", "1".equals(r[5]));
+            o.put("httpOnly", "1".equals(r[6]));
+            o.put("expirationDate", (double) exp);
+            o.put("hostOnly", hostOnly);
+            o.put("session", false);
+            o.put("storeId", "0");
+            arr.put(o);
+        }
+        return arr.toString(2);
     }
 
     String buildLinksTxt() {
@@ -788,6 +834,9 @@ public class MainActivity extends Activity {
             } else if (code == SAVE_COOKIES) {
                 write(uri, buildCookiesTxt());
                 status.setText("حُفظ cookies.txt. استورده في المتصفح ثم احذفه فوراً.");
+            } else if (code == SAVE_COOKIES_JSON) {
+                write(uri, buildCookiesJson());
+                status.setText("حُفظ cookies.json. استورده في Brave بإضافة موثوقة ثم احذفه فوراً.");
             } else if (code == SAVE_LINKS) {
                 write(uri, buildLinksTxt());
                 status.setText("حُفظ links.txt. افتح الروابط بعد استيراد الكوكيز.");
