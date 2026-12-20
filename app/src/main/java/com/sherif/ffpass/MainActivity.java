@@ -871,6 +871,8 @@ public class MainActivity extends Activity {
 
         static byte[] decryptPbe(byte[] der, byte[] globalSalt, String master) throws Exception {
             Node root = Node.parseAll(der);
+            if (root.tag != 0x30 || root.children.size() != 2)
+                throw new Exception("Bad PBE structure in key4.db");
             Node alg = root.children.get(0);
             String oid = Node.oid(alg.children.get(0).value);
             byte[] cipher = root.children.get(1).value;
@@ -886,42 +888,108 @@ public class MainActivity extends Activity {
                 byte[] tk = hmacSha1(chp, pes);
                 byte[] k2 = hmacSha1(chp, concat(tk, entrySalt));
                 byte[] k = concat(k1, k2);
-                return crypt("DESede/CBC/NoPadding", "DESede",
+                return unpad(crypt("DESede/CBC/NoPadding", "DESede",
                         Arrays.copyOfRange(k, 0, 24),
-                        Arrays.copyOfRange(k, k.length - 8, k.length), cipher);
+                        Arrays.copyOfRange(k, k.length - 8, k.length), cipher), 8);
             }
-            if (oid.equals("1.2.840.113549.1.5.13")) { // PBES2 / PBKDF2-HMAC-SHA256 / AES-256-CBC
+            if (oid.equals("1.2.840.113549.1.5.13")) { // PBES2
                 Node pbes2 = alg.children.get(1);
-                Node params = pbes2.children.get(0).children.get(1);
+                Node kdf = pbes2.children.get(0);
+                if (!Node.oid(kdf.children.get(0).value).equals("1.2.840.113549.1.5.12"))
+                    throw new Exception("Unsupported PBES2 KDF");
+                Node params = kdf.children.get(1);
                 byte[] entrySalt = params.children.get(0).value;
                 int iterations = (int) Node.intVal(params.children.get(1).value);
-                int keyLength = (int) Node.intVal(params.children.get(2).value);
-                byte[] ivRaw = pbes2.children.get(1).children.get(1).value;
-                byte[] iv = ivRaw.length == 14 ? concat(new byte[]{0x04, 0x0E}, ivRaw) : ivRaw;
-                byte[] passwordHash = sha("SHA-256", concat(globalSalt, masterBytes));
-                // PBKDF2 with the raw hash bytes as password: use char[] trick via PBEKeySpec
-                // is lossy, so implement PBKDF2-HMAC-SHA256 manually.
-                byte[] key = pbkdf2Sha256(passwordHash, entrySalt, iterations, keyLength);
-                return crypt("AES/CBC/NoPadding", "AES", key, iv, cipher);
+                if (iterations <= 0) throw new Exception("Bad PBKDF2 iteration count");
+                Node enc = pbes2.children.get(1);
+                String encOid = Node.oid(enc.children.get(0).value);
+                int keyLength = encOid.equals("2.16.840.1.101.3.4.1.42") ? 32
+                        : encOid.equals("2.16.840.1.101.3.4.1.22") ? 24
+                        : encOid.equals("2.16.840.1.101.3.4.1.2") ? 16 : 0;
+                if (keyLength == 0) throw new Exception("Unsupported PBES2 cipher: " + encOid);
+                // RFC 8018: keyLength and prf are optional; absent PRF means
+                // hmacWithSHA1. Parse by position/type, branch on the PRF OID.
+                String prf = "HmacSHA1";
+                for (int i = 2; i < params.children.size(); i++) {
+                    Node opt = params.children.get(i);
+                    if (opt.tag == 0x02) keyLength = (int) Node.intVal(opt.value);
+                    else if (opt.tag == 0x30 && !opt.children.isEmpty()) {
+                        String prfOid = Node.oid(opt.children.get(0).value);
+                        if (prfOid.equals("1.2.840.113549.2.9")) prf = "HmacSHA256";
+                        else if (prfOid.equals("1.2.840.113549.2.7")) prf = "HmacSHA1";
+                        else throw new Exception("Unsupported PBKDF2 PRF: " + prfOid);
+                    }
+                }
+                if (keyLength <= 0 || keyLength > 64) throw new Exception("Bad PBKDF2 key length");
+                // NSS stores a 14-byte IV content; the AES IV is the whole
+                // OCTET STRING TLV (header + content). Derive it from the
+                // parsed node, never hardcode 04 0E.
+                Node ivNode = enc.children.get(1);
+                byte[] iv = ivNode.raw.length == 16 ? ivNode.raw
+                        : ivNode.value.length == 16 ? ivNode.value : null;
+                if (iv == null) throw new Exception("Bad PBES2 IV length");
+                // NSS pre-hash is always SHA-1(globalSalt + password),
+                // including the empty password when none was set.
+                byte[] passwordHash = sha("SHA-1", concat(globalSalt, masterBytes));
+                byte[] key = pbkdf2(passwordHash, entrySalt, iterations, keyLength, prf);
+                return unpad(crypt("AES/CBC/NoPadding", "AES", key, iv, cipher), 16);
             }
             throw new Exception("Unsupported encryption algorithm: " + oid);
         }
 
         static String decryptField(String base64, byte[] masterKey) throws Exception {
             Node root = Node.parseAll(Base64.decode(base64, Base64.DEFAULT));
-            String oid = Node.oid(root.children.get(0).children.get(0).value);
-            byte[] iv = root.children.get(0).children.get(1).value;
-            byte[] cipher = root.children.get(1).value;
+            Node alg = null, cipherNode = null;
+            // Default SDR form: SEQUENCE{alg, cipher}. Three-element form
+            // SEQUENCE{OCTET keyID, alg, cipher} only as a structural fallback.
+            if (root.tag == 0x30 && root.children.size() == 2
+                    && isSdrAlg(root.children.get(0)) && root.children.get(1).tag == 0x04) {
+                alg = root.children.get(0); cipherNode = root.children.get(1);
+            } else if (root.tag == 0x30 && root.children.size() == 3
+                    && root.children.get(0).tag == 0x04
+                    && isSdrAlg(root.children.get(1)) && root.children.get(2).tag == 0x04) {
+                alg = root.children.get(1); cipherNode = root.children.get(2);
+            } else throw new Exception("Bad SDR structure in logins.json");
+            String oid = Node.oid(alg.children.get(0).value);
+            byte[] iv = alg.children.get(1).value;
+            byte[] cipher = cipherNode.value;
             byte[] plain;
-            if (oid.equals("1.2.840.113549.3.7"))
-                plain = crypt("DESede/CBC/NoPadding", "DESede", Arrays.copyOfRange(masterKey, 0, 24), iv, cipher);
-            else if (oid.equals("2.16.840.1.101.3.4.1.42"))
-                plain = crypt("AES/CBC/NoPadding", "AES", Arrays.copyOfRange(masterKey, 0, 32), iv, cipher);
-            else throw new Exception("Unsupported login encryption: " + oid);
-            int pad = plain[plain.length - 1] & 0xFF;
-            if (pad < 1 || pad > 16 || pad > plain.length)
+            if (oid.equals("1.2.840.113549.3.7")) {
+                if (masterKey.length < 24 || iv.length != 8)
+                    throw new Exception("Bad 3DES SDR key/IV");
+                plain = unpad(crypt("DESede/CBC/NoPadding", "DESede",
+                        Arrays.copyOfRange(masterKey, 0, 24), iv, cipher), 8);
+            } else if (oid.equals("2.16.840.1.101.3.4.1.42")) {
+                if (masterKey.length < 32 || iv.length != 16)
+                    throw new Exception("Bad AES SDR key/IV");
+                plain = unpad(crypt("AES/CBC/NoPadding", "AES",
+                        Arrays.copyOfRange(masterKey, 0, 32), iv, cipher), 16);
+            } else throw new Exception("Unsupported login encryption: " + oid);
+            return new String(plain, StandardCharsets.UTF_8);
+        }
+
+        static boolean isSdrAlg(Node n) {
+            try {
+                if (n.tag != 0x30 || n.children.size() != 2
+                        || n.children.get(0).tag != 0x06 || n.children.get(1).tag != 0x04)
+                    return false;
+                String oid = Node.oid(n.children.get(0).value);
+                return oid.equals("1.2.840.113549.3.7")
+                        || oid.equals("2.16.840.1.101.3.4.1.42");
+            } catch (Exception e) { return false; }
+        }
+
+        // Strict PKCS#7: every pad byte must equal the pad length.
+        static byte[] unpad(byte[] plain, int blockSize) throws Exception {
+            if (plain.length == 0 || plain.length % blockSize != 0)
                 throw new Exception("Bad padding (wrong Primary Password?)");
-            return new String(plain, 0, plain.length - pad, StandardCharsets.UTF_8);
+            int pad = plain[plain.length - 1] & 0xFF;
+            if (pad < 1 || pad > blockSize || pad > plain.length)
+                throw new Exception("Bad padding (wrong Primary Password?)");
+            for (int i = plain.length - pad; i < plain.length; i++)
+                if ((plain[i] & 0xFF) != pad)
+                    throw new Exception("Bad padding (wrong Primary Password?)");
+            return Arrays.copyOfRange(plain, 0, plain.length - pad);
         }
 
         static byte[] crypt(String transformation, String keyAlg, byte[] key, byte[] iv, byte[] data) throws Exception {
@@ -940,11 +1008,12 @@ public class MainActivity extends Activity {
             return mac.doFinal(data);
         }
 
-        static byte[] pbkdf2Sha256(byte[] password, byte[] salt, int iterations, int keyLength) throws Exception {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(password, "HmacSHA256"));
+        static byte[] pbkdf2(byte[] password, byte[] salt, int iterations, int keyLength, String prf) throws Exception {
+            Mac mac = Mac.getInstance(prf);
+            mac.init(new SecretKeySpec(password, prf));
+            int hashLen = mac.getMacLength();
             byte[] result = new byte[keyLength];
-            int blocks = (keyLength + 31) / 32;
+            int blocks = (keyLength + hashLen - 1) / hashLen;
             for (int block = 1; block <= blocks; block++) {
                 mac.reset();
                 mac.update(salt);
@@ -956,8 +1025,8 @@ public class MainActivity extends Activity {
                     u = mac.doFinal(u);
                     for (int j = 0; j < t.length; j++) t[j] ^= u[j];
                 }
-                System.arraycopy(t, 0, result, (block - 1) * 32,
-                        Math.min(32, keyLength - (block - 1) * 32));
+                System.arraycopy(t, 0, result, (block - 1) * hashLen,
+                        Math.min(hashLen, keyLength - (block - 1) * hashLen));
             }
             return result;
         }
@@ -976,12 +1045,14 @@ public class MainActivity extends Activity {
     static class Node {
         int tag;
         byte[] value;
+        byte[] raw; // full TLV encoding
         List<Node> children = new ArrayList<>();
 
         static Node parseAll(byte[] data) { int[] pos = {0}; return parse(data, pos); }
 
         static Node parse(byte[] data, int[] pos) {
             Node n = new Node();
+            int start = pos[0];
             n.tag = data[pos[0]++] & 0xFF;
             int len = data[pos[0]++] & 0xFF;
             if ((len & 0x80) != 0) {
@@ -995,6 +1066,7 @@ public class MainActivity extends Activity {
                 n.value = Arrays.copyOfRange(data, pos[0], pos[0] + len);
                 pos[0] += len;
             }
+            n.raw = Arrays.copyOfRange(data, start, pos[0]);
             return n;
         }
 
