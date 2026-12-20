@@ -46,6 +46,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import android.provider.DocumentsContract;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -67,7 +70,7 @@ import javax.crypto.spec.SecretKeySpec;
 // type ramp (28/20/14/12), 4dp spacing grid, light + dark token sets.
 public class MainActivity extends Activity {
     static final int PICK_LOGINS = 1, PICK_KEY = 2, SAVE_CSV = 3, SAVE_TXT = 4,
-            PICK_COOKIES = 5, PICK_SESSION = 6, SAVE_COOKIES = 7, SAVE_LINKS = 8, SAVE_COOKIES_JSON = 9;
+            PICK_COOKIES = 5, PICK_SESSION = 6, SAVE_COOKIES = 7, SAVE_LINKS = 8, SAVE_COOKIES_JSON = 9, SAVE_COOKIES_PER_SITE = 10;
     Uri loginsUri, keyUri;
     EditText passBox;
     TextView status, loginsState, keyState, resultsTitle;
@@ -472,10 +475,16 @@ public class MainActivity extends Activity {
         expJson.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { saveCookiesJson(); } });
         c.addView(expJson);
+        Button expPerSite = secondaryButton("حفظ JSON منفصل لكل موقع  —  اختر مجلداً (الأكثر أماناً)");
+        LinearLayout.LayoutParams lpp = fullBtn(); lpp.topMargin = dp(8);
+        expPerSite.setLayoutParams(lpp);
+        expPerSite.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { saveCookiesPerSite(); } });
+        c.addView(expPerSite);
         TextView how = caption("طريقة الاستيراد الآمنة في Brave:\n"
                 + "١) Brave لا يستورد الكوكيز مباشرة؛ تحتاج إضافة استيراد، والإضافة ترى كل كوكيزك فهي خطر حقيقي.\n"
                 + "٢) استخدم فقط إضافة مفتوحة المصدر معروفة وموثقة (مثل Cookie-Editor) من متجر Chrome الرسمي، وراجع صلاحياتها، ولا تثبت أي إضافة عشوائية.\n"
-                + "٣) افتح موقعاً واحداً، استورد cookies.json من الإضافة، حدّث الصفحة، وكرر لكل موقع.\n"
+                + "٣) الأفضل: استخدم «JSON منفصل لكل موقع»، افتح الموقع، استورد ملفه الصغير فقط من الإضافة، حدّث الصفحة، وكرر. لا تلصق cookies.json الكامل.\n"
                 + "٤) بعد الانتهاء: احذف cookies.json وcookies.txt من الهاتف والكمبيوتر وسلة المحذوفات، وفكّر في حذف الإضافة نفسها.\n"
                 + "٥) الجلسة قد تكون منتهية أو ملغاة من الموقع، فلا ضمان لفتح الحساب.");
         c.addView(how);
@@ -508,6 +517,12 @@ public class MainActivity extends Activity {
         i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("application/json");
         i.putExtra(Intent.EXTRA_TITLE, "cookies.json");
         startActivityForResult(i, SAVE_COOKIES_JSON);
+    }
+    void saveCookiesPerSite() {
+        if (cookieRows == null || cookieRows.isEmpty()) { toast("اختر cookies.sqlite أولاً"); return; }
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        startActivityForResult(i, SAVE_COOKIES_PER_SITE);
     }
     void saveLinks() {
         if ((cookieRows == null || cookieRows.isEmpty())
@@ -611,28 +626,66 @@ public class MainActivity extends Activity {
 
     // EditThisCookie / Cookie-Editor JSON array format for Chromium/Brave
     // cookie import extensions. Expired cookies are skipped.
-    String buildCookiesJson() throws Exception {
+    String buildCookiesJson() throws Exception { return cookiesJsonFor(cookieRows); }
+
+    String cookiesJsonFor(List<String[]> rows) throws Exception {
         long now = System.currentTimeMillis() / 1000;
         JSONArray arr = new JSONArray();
-        for (String[] r : cookieRows) {
+        for (String[] r : rows) {
             long exp = normalizeExpiry(Long.parseLong(r[4]));
             if (exp <= now) continue;
             String host = r[0];
-            boolean hostOnly = !host.startsWith(".");
             JSONObject o = new JSONObject();
-            o.put("name", r[1]);
-            o.put("value", r[2]);
-            o.put("domain", host);
+            o.put("name", r[1]); o.put("value", r[2]); o.put("domain", host);
             o.put("path", r[3].isEmpty() ? "/" : r[3]);
-            o.put("secure", "1".equals(r[5]));
-            o.put("httpOnly", "1".equals(r[6]));
+            o.put("secure", "1".equals(r[5])); o.put("httpOnly", "1".equals(r[6]));
             o.put("expirationDate", (double) exp);
-            o.put("hostOnly", hostOnly);
-            o.put("session", false);
-            o.put("storeId", "0");
-            arr.put(o);
+            o.put("hostOnly", !host.startsWith(".")); o.put("session", false);
+            o.put("storeId", "0"); arr.put(o);
         }
         return arr.toString(2);
+    }
+
+    static String siteKey(String host) {
+        String h = nz(host).trim().toLowerCase(Locale.US);
+        while (h.startsWith(".")) h = h.substring(1);
+        return h.isEmpty() ? "unknown" : h;
+    }
+    static String sanitizeFileName(String domain) {
+        String n = siteKey(domain).replaceAll("[^a-z0-9.-]", "_")
+                .replaceAll("\\.{2,}", ".").replaceAll("^[-.]+", "").replaceAll("[-.]+$", "");
+        if (n.isEmpty()) n = "unknown";
+        if (n.length() > 100) n = n.substring(0, 100);
+        return n + ".json";
+    }
+
+    // One small JSON per domain into a user-picked folder (SAF tree), so a
+    // single site's session can be imported without exposing all cookies.
+    int exportCookiesPerSite(Uri treeUri) throws Exception {
+        long now = System.currentTimeMillis() / 1000;
+        Map<String, List<String[]>> bySite = new LinkedHashMap<>();
+        for (String[] r : cookieRows) {
+            if (normalizeExpiry(Long.parseLong(r[4])) <= now) continue;
+            String k = siteKey(r[0]);
+            if (!bySite.containsKey(k)) bySite.put(k, new ArrayList<String[]>());
+            bySite.get(k).add(r);
+        }
+        Uri treeDoc = DocumentsContract.buildDocumentUriUsingTree(treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri));
+        LinkedHashSet<String> used = new LinkedHashSet<>();
+        int files = 0;
+        for (Map.Entry<String, List<String[]>> e : bySite.entrySet()) {
+            String name = sanitizeFileName(e.getKey());
+            String base = name.substring(0, name.length() - 5);
+            int n = 2;
+            while (!used.add(name)) name = base + "-" + (n++) + ".json";
+            Uri doc = DocumentsContract.createDocument(getContentResolver(), treeDoc,
+                    "application/json", name);
+            if (doc == null) throw new Exception("تعذّر إنشاء " + name);
+            write(doc, cookiesJsonFor(e.getValue()));
+            files++;
+        }
+        return files;
     }
 
     String buildLinksTxt() {
@@ -848,6 +901,9 @@ public class MainActivity extends Activity {
             } else if (code == SAVE_COOKIES_JSON) {
                 write(uri, buildCookiesJson());
                 status.setText("حُفظ cookies.json. استورده في Brave بإضافة موثوقة ثم احذفه فوراً.");
+            } else if (code == SAVE_COOKIES_PER_SITE) {
+                int n = exportCookiesPerSite(uri);
+                status.setText("حُفظ " + n + " ملف JSON منفصل، ملف لكل موقع. استورد ملف الموقع المفتوح فقط ثم احذف الملفات بعد الانتهاء.");
             } else if (code == SAVE_LINKS) {
                 write(uri, buildLinksTxt());
                 status.setText("حُفظ links.txt. افتح الروابط بعد استيراد الكوكيز.");
