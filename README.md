@@ -3,13 +3,14 @@
 Small offline Android app that decrypts a Firefox profile backup
 (`logins.json` + `key4.db`) on the phone itself and exports CSV/TXT.
 
-- No INTERNET permission.
+- No INTERNET permission. Nothing is uploaded.
 - Optional Primary Password is typed locally in the app.
-- Files are picked with the system file picker; output is saved where the
-  user chooses.
-- Supports legacy pbeWithSha1AndTripleDES-CBC and modern
-  PBES2/PBKDF2-HMAC-SHA256/AES-256-CBC key4.db formats.
+- Cookies/sessions: import `cookies.sqlite` (moz_cookies) and optional
+  `sessionstore.jsonlz4` locally, list domains/URLs with expiry, export
+  Netscape `cookies.txt` for browser import and `links.txt`.
+  Links alone do not log you in; import cookies first. Session validity
+  is decided by each site and may be expired/revoked. Treat cookies.txt
+  as passwords: import then delete, never share.
 - minSdk 26, targetSdk 28.
 
-Build: `bash build.sh` (needs Android SDK build-tools + a platform),
-or push to GitHub and download the APK artifact from Actions.
+Build: `bash build.sh`, or push to GitHub and download the APK artifact.

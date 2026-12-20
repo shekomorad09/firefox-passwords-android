@@ -39,6 +39,10 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.LinkedHashSet;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -56,13 +60,18 @@ import javax.crypto.spec.SecretKeySpec;
 // like header surface, elevation cards with 1dp neutral strokes, Segoe-style
 // type ramp (28/20/14/12), 4dp spacing grid, light + dark token sets.
 public class MainActivity extends Activity {
-    static final int PICK_LOGINS = 1, PICK_KEY = 2, SAVE_CSV = 3, SAVE_TXT = 4;
+    static final int PICK_LOGINS = 1, PICK_KEY = 2, SAVE_CSV = 3, SAVE_TXT = 4,
+            PICK_COOKIES = 5, PICK_SESSION = 6, SAVE_COOKIES = 7, SAVE_LINKS = 8;
     Uri loginsUri, keyUri;
     EditText passBox;
     TextView status, loginsState, keyState, resultsTitle;
     TextView badge1, badge2, badge3;
     LinearLayout resultsCard, resultsList;
     List<String[]> rows;
+    List<String[]> cookieRows; // host,name,value,path,expiry,secure,httpOnly
+    List<String> sessionUrls;
+    TextView cookiesState, sessionState, cookiesTitle;
+    LinearLayout cookiesCard, cookiesList;
     boolean dark, passVisible;
 
     // Fluent 2 tokens (light / dark)
@@ -214,6 +223,8 @@ public class MainActivity extends Activity {
         warn.setLayoutParams(wp);
         c3.addView(warn);
         body.addView(c3);
+
+        body.addView(cookiesCard());
 
         TextView foot = caption("Fluent UI  •  يعمل بالكامل على الجهاز  •  لا صلاحية إنترنت في التطبيق");
         foot.setGravity(Gravity.CENTER);
@@ -427,6 +438,215 @@ public class MainActivity extends Activity {
         return layers;
     }
 
+
+    LinearLayout cookiesCard() {
+        LinearLayout c = card();
+        c.addView(cardTitle("٤  •  الكوكيز والجلسات والروابط"));
+        TextView warn = caption("⚠  الكوكيز تعادل تسجيل دخولك: لا تشاركها ولا ترفعها لأي موقع. "
+                + "الروابط وحدها لا تفتح حسابك؛ لازم تستورد cookies.txt في متصفح يدعم الاستيراد أولاً، "
+                + "وصلاحية الجلسة يقررها الموقع نفسه وقد تكون منتهية أو ملغاة.");
+        c.addView(warn);
+        cookiesState = caption("لم يُختَر بعد");
+        c.addView(fileRow(badge("🍪"), "cookies.sqlite", "كوكيز Firefox من النسخة الاحتياطية", cookiesState,
+                new View.OnClickListener() { public void onClick(View v) { pick(PICK_COOKIES); } }));
+        c.addView(divider());
+        sessionState = caption("لم يُختَر بعد");
+        c.addView(fileRow(badge("🗂"), "sessionstore.jsonlz4", "تبويبات وجلسة Firefox المحفوظة (اختياري)", sessionState,
+                new View.OnClickListener() { public void onClick(View v) { pick(PICK_SESSION); } }));
+        Button exp = primaryButton("حفظ cookies.txt  —  Netscape للاستيراد في المتصفح");
+        exp.setLayoutParams(fullBtn());
+        exp.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { saveCookies(); } });
+        c.addView(exp);
+        Button links = secondaryButton("حفظ links.txt  —  روابط المواقع والتبويبات");
+        LinearLayout.LayoutParams lp = fullBtn(); lp.topMargin = dp(8);
+        links.setLayoutParams(lp);
+        links.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { saveLinks(); } });
+        c.addView(links);
+        cookiesTitle = cardTitle("المواقع والانتهاء");
+        cookiesList = new LinearLayout(this);
+        cookiesList.setOrientation(LinearLayout.VERTICAL);
+        cookiesCard = c;
+        c.addView(cookiesTitle);
+        c.addView(cookiesList);
+        cookiesTitle.setVisibility(View.GONE);
+        return c;
+    }
+
+    void saveCookies() {
+        if (cookieRows == null || cookieRows.isEmpty()) { toast("اختر cookies.sqlite أولاً"); return; }
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "cookies.txt");
+        startActivityForResult(i, SAVE_COOKIES);
+    }
+    void saveLinks() {
+        if ((cookieRows == null || cookieRows.isEmpty())
+                && (sessionUrls == null || sessionUrls.isEmpty())) {
+            toast("اختر cookies.sqlite أو sessionstore.jsonlz4 أولاً"); return; }
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "links.txt");
+        startActivityForResult(i, SAVE_LINKS);
+    }
+
+    void importCookies(Uri uri) throws Exception {
+        File f = copyToCache(uri, "cookies.sqlite");
+        try {
+            cookieRows = new ArrayList<>();
+            SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                    f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            try (Cursor cur = db.rawQuery(
+                    "SELECT host,name,value,path,expiry,isSecure,isHttpOnly FROM moz_cookies ORDER BY host,name", null)) {
+                while (cur.moveToNext()) cookieRows.add(new String[]{
+                        nz(cur.getString(0)), nz(cur.getString(1)), nz(cur.getString(2)),
+                        nz(cur.getString(3)).isEmpty() ? "/" : cur.getString(3),
+                        String.valueOf(cur.getLong(4)),
+                        String.valueOf(cur.getInt(5)), String.valueOf(cur.getInt(6))});
+            } finally { db.close(); }
+        } finally { secureDelete(f); }
+        cookiesState.setText("✓ " + cookieRows.size() + " كوكي");
+        cookiesState.setTextColor(SUCCESS);
+        showCookies();
+        status.setText("تم استيراد " + cookieRows.size() + " كوكي محلياً. صدّر cookies.txt ثم links.txt.");
+    }
+
+    void importSession(Uri uri) throws Exception {
+        byte[] raw = readAll(uri);
+        String json = new String(MozLz4.decompress(raw), StandardCharsets.UTF_8);
+        sessionUrls = new ArrayList<>();
+        collectUrls(new JSONObject(json), sessionUrls);
+        sessionUrls = new ArrayList<>(new LinkedHashSet<>(sessionUrls));
+        sessionState.setText("✓ " + sessionUrls.size() + " رابط تبويب");
+        sessionState.setTextColor(SUCCESS);
+        showCookies();
+        status.setText("تمت قراءة الجلسة: " + sessionUrls.size() + " رابط. صلاحية الدخول يقررها كل موقع.");
+    }
+
+    // Collect tab entry URLs from sessionstore (windows/tabs/entries, closed tabs).
+    void collectUrls(Object o, List<String> out) throws Exception {
+        if (o instanceof JSONObject) {
+            JSONObject j = (JSONObject) o;
+            JSONArray names = j.names();
+            if (names == null) return;
+            for (int i = 0; i < names.length(); i++) {
+                String k = names.getString(i); Object v = j.get(k);
+                if (k.equals("url") && v instanceof String) {
+                    String u = (String) v;
+                    if (u.startsWith("http://") || u.startsWith("https://")) out.add(u);
+                } else collectUrls(v, out);
+            }
+        } else if (o instanceof JSONArray) {
+            JSONArray a = (JSONArray) o;
+            for (int i = 0; i < a.length(); i++) collectUrls(a.get(i), out);
+        }
+    }
+
+    void showCookies() {
+        cookiesList.removeAllViews();
+        long now = System.currentTimeMillis() / 1000;
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        int shown = 0;
+        if (cookieRows != null) for (String[] r : cookieRows) {
+            if (!seen.add(r[0])) continue;
+            long exp = Long.parseLong(r[4]);
+            String when = exp <= now ? "منتهية" : "تنتهي " + fmt.format(new Date(exp * 1000));
+            cookiesList.addView(caption(r[0] + "  •  " + when));
+            if (++shown >= 100) break;
+        }
+        if (sessionUrls != null) for (String u : sessionUrls) {
+            if (shown >= 100) break;
+            cookiesList.addView(caption("🗂 " + u)); shown++;
+        }
+        cookiesTitle.setVisibility(shown > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    String buildCookiesTxt() {
+        long now = System.currentTimeMillis() / 1000;
+        StringBuilder sb = new StringBuilder(
+            "# Netscape HTTP Cookie File\n# Exported locally. Treat as passwords: import then delete.\n");
+        for (String[] r : cookieRows) {
+            long exp = Long.parseLong(r[4]);
+            if (exp <= now) continue; // expired cookies cannot restore a session
+            String host = r[0];
+            if ("1".equals(r[6])) sb.append("#HttpOnly_");
+            sb.append(host).append('\t')
+              .append(host.startsWith(".") ? "TRUE" : "FALSE").append('\t')
+              .append(r[3]).append('\t')
+              .append("1".equals(r[5]) ? "TRUE" : "FALSE").append('\t')
+              .append(exp).append('\t').append(r[1]).append('\t').append(r[2]).append('\n');
+        }
+        return sb.toString();
+    }
+
+    String buildLinksTxt() {
+        long now = System.currentTimeMillis() / 1000;
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        StringBuilder sb = new StringBuilder(
+            "# Links only do not log you in. Import cookies.txt into your browser first.\n"
+            + "# Session validity is decided by each site; expired/revoked sessions will ask to sign in.\n");
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        if (sessionUrls != null) for (String u : sessionUrls)
+            if (seen.add(u)) sb.append(u).append('\n');
+        if (cookieRows != null) for (String[] r : cookieRows) {
+            String host = r[0].startsWith(".") ? r[0].substring(1) : r[0];
+            String u = "https://" + host + "/";
+            long exp = Long.parseLong(r[4]);
+            if (seen.add(u)) sb.append(u).append("  # cookie ")
+                    .append(exp <= now ? "expired" : "expires " + fmt.format(new Date(exp * 1000)))
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    static String nz(String s) { return s == null ? "" : s; }
+
+    void secureDelete(File f) {
+        try {
+            if (f.exists()) {
+                long len = f.length();
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    byte[] zeros = new byte[8192];
+                    for (long w = 0; w < len; w += zeros.length)
+                        out.write(zeros, 0, (int) Math.min(zeros.length, len - w));
+                }
+                f.delete();
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // Mozilla sessionstore.jsonlz4: "mozLz40\0" + uint32 LE size + LZ4 block.
+    static class MozLz4 {
+        static byte[] decompress(byte[] in) throws Exception {
+            byte[] magic = {'m','o','z','L','z','4','0',0};
+            if (in.length < 12) throw new Exception("sessionstore file too small");
+            for (int i = 0; i < 8; i++)
+                if (in[i] != magic[i]) throw new Exception("Not a sessionstore.jsonlz4 file");
+            int size = (in[8] & 0xFF) | ((in[9] & 0xFF) << 8)
+                    | ((in[10] & 0xFF) << 16) | ((in[11] & 0xFF) << 24);
+            if (size < 0 || size > 64 * 1024 * 1024) throw new Exception("Bad session size");
+            byte[] out = new byte[size];
+            int ip = 12, op = 0;
+            while (ip < in.length) {
+                int token = in[ip++] & 0xFF;
+                int lit = token >>> 4;
+                if (lit == 15) { int b; do { b = in[ip++] & 0xFF; lit += b; } while (b == 255); }
+                System.arraycopy(in, ip, out, op, lit); ip += lit; op += lit;
+                if (ip >= in.length) break;
+                int offset = (in[ip] & 0xFF) | ((in[ip + 1] & 0xFF) << 8); ip += 2;
+                if (offset == 0 || offset > op) throw new Exception("Bad LZ4 offset");
+                int match = token & 0x0F;
+                if (match == 15) { int b; do { b = in[ip++] & 0xFF; match += b; } while (b == 255); }
+                match += 4;
+                for (int i = 0; i < match; i++) { out[op] = out[op - offset]; op++; }
+            }
+            if (op != size) throw new Exception("Session decompress size mismatch");
+            return out;
+        }
+    }
+
     View infoBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -535,6 +755,16 @@ public class MainActivity extends Activity {
             } else if (code == SAVE_CSV) {
                 write(uri, buildCsv());
                 status.setText("حُفظ CSV (" + rows.size() + "). استورده في Brave ثم احذفه.");
+            } else if (code == PICK_COOKIES) {
+                importCookies(uri);
+            } else if (code == PICK_SESSION) {
+                importSession(uri);
+            } else if (code == SAVE_COOKIES) {
+                write(uri, buildCookiesTxt());
+                status.setText("حُفظ cookies.txt. استورده في المتصفح ثم احذفه فوراً.");
+            } else if (code == SAVE_LINKS) {
+                write(uri, buildLinksTxt());
+                status.setText("حُفظ links.txt. افتح الروابط بعد استيراد الكوكيز.");
             } else if (code == SAVE_TXT) {
                 write(uri, buildTxt());
                 status.setText("حُفظ TXT (" + rows.size() + "). احتفظ به في مكان خاص.");
