@@ -579,7 +579,7 @@ public class MainActivity extends Activity {
         int shown = 0;
         if (cookieRows != null) for (String[] r : cookieRows) {
             if (!seen.add(r[0])) continue;
-            long exp = Long.parseLong(r[4]);
+            long exp = normalizeExpiry(Long.parseLong(r[4]));
             String when = exp <= now ? "منتهية" : "تنتهي " + fmt.format(new Date(exp * 1000));
             cookiesList.addView(caption(r[0] + "  •  " + when));
             if (++shown >= 100) break;
@@ -596,7 +596,7 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder(
             "# Netscape HTTP Cookie File\n# Exported locally. Treat as passwords: import then delete.\n");
         for (String[] r : cookieRows) {
-            long exp = Long.parseLong(r[4]);
+            long exp = normalizeExpiry(Long.parseLong(r[4]));
             if (exp <= now) continue; // expired cookies cannot restore a session
             String host = r[0];
             if ("1".equals(r[6])) sb.append("#HttpOnly_");
@@ -615,7 +615,7 @@ public class MainActivity extends Activity {
         long now = System.currentTimeMillis() / 1000;
         JSONArray arr = new JSONArray();
         for (String[] r : cookieRows) {
-            long exp = Long.parseLong(r[4]);
+            long exp = normalizeExpiry(Long.parseLong(r[4]));
             if (exp <= now) continue;
             String host = r[0];
             boolean hostOnly = !host.startsWith(".");
@@ -647,12 +647,23 @@ public class MainActivity extends Activity {
         if (cookieRows != null) for (String[] r : cookieRows) {
             String host = r[0].startsWith(".") ? r[0].substring(1) : r[0];
             String u = "https://" + host + "/";
-            long exp = Long.parseLong(r[4]);
+            long exp = normalizeExpiry(Long.parseLong(r[4]));
             if (seen.add(u)) sb.append(u).append("  # cookie ")
                     .append(exp <= now ? "expired" : "expires " + fmt.format(new Date(exp * 1000)))
                     .append('\n');
         }
         return sb.toString();
+    }
+
+    // moz_cookies.expiry is seconds since epoch, but some profiles/sites store
+    // ms/us or absurd far-future values (year 2286/9999) that Brave rejects and
+    // display as a nonsense year. Normalize magnitude, cap at now+400 days
+    // (Chromium cookie lifetime cap).
+    static long normalizeExpiry(long exp) {
+        if (exp > 500_000_000_000_000L) exp /= 1_000_000L;      // microseconds
+        else if (exp > 500_000_000_000L) exp /= 1_000L;          // milliseconds
+        long cap = System.currentTimeMillis() / 1000 + 400L * 24 * 3600;
+        return Math.min(exp, cap);
     }
 
     static String nz(String s) { return s == null ? "" : s; }
