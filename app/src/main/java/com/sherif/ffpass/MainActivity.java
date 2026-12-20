@@ -59,8 +59,8 @@ public class MainActivity extends Activity {
         title.setTextSize(20);
         root.addView(title);
 
-        root.addView(button("1) Choose logins.json", v -> pick(PICK_LOGINS)));
-        root.addView(button("2) Choose key4.db", v -> pick(PICK_KEY)));
+        root.addView(button("1) Choose logins.json", new View.OnClickListener() { public void onClick(View v) { pick(PICK_LOGINS); } }));
+        root.addView(button("2) Choose key4.db", new View.OnClickListener() { public void onClick(View v) { pick(PICK_KEY); } }));
 
         TextView label = new TextView(this);
         label.setText("Primary Password (leave empty if not enabled):");
@@ -69,9 +69,9 @@ public class MainActivity extends Activity {
         passBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         root.addView(passBox);
 
-        root.addView(button("3) Decrypt", v -> decrypt()));
-        root.addView(button("4) Save CSV (for Brave import)", v -> save(SAVE_CSV, "passwords.csv", "text/csv")));
-        root.addView(button("Save TXT (readable)", v -> save(SAVE_TXT, "passwords.txt", "text/plain")));
+        root.addView(button("3) Decrypt", new View.OnClickListener() { public void onClick(View v) { decrypt(); } }));
+        root.addView(button("4) Save CSV (for Brave import)", new View.OnClickListener() { public void onClick(View v) { save(SAVE_CSV, "passwords.csv", "text/csv"); } }));
+        root.addView(button("Save TXT (readable)", new View.OnClickListener() { public void onClick(View v) { save(SAVE_TXT, "passwords.txt", "text/plain"); } }));
 
         status = new TextView(this);
         status.setText("Pick the two files from your Firefox backup folder on this phone.");
