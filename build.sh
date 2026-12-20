@@ -3,8 +3,10 @@
 set -euo pipefail
 
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
-BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
-PLATFORM="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)"
+BUILD_TOOLS="$SDK/build-tools/34.0.0"
+[ -d "$BUILD_TOOLS" ] || BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+PLATFORM="$SDK/platforms/android-34"
+[ -d "$PLATFORM" ] || PLATFORM="$(ls -d "$SDK"/platforms/android-* | sort -V | tail -1)"
 ANDROID_JAR="$PLATFORM/android.jar"
 echo "build-tools: $BUILD_TOOLS"
 echo "platform:    $PLATFORM"
@@ -21,7 +23,7 @@ mkdir -p build/classes build/dex
   --version-code 1 --version-name 1.0
 
 # 2) Compile Java
-javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
+javac -source 8 -target 8 -classpath "$ANDROID_JAR" \
   -d build/classes \
   app/src/main/java/com/sherif/ffpass/MainActivity.java
 
