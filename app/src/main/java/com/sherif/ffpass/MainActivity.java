@@ -1,13 +1,23 @@
 package com.sherif.ffpass;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.Base64;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -40,54 +50,456 @@ import javax.crypto.spec.SecretKeySpec;
 // Local-only: no INTERNET permission. Reads logins.json + key4.db picked by
 // the user, decrypts on-device with the optional Primary Password, and
 // exports CSV/TXT to a location the user chooses.
+//
+// UI: Microsoft Fluent 2 design language implemented with platform views —
+// Fluent color tokens (brand #0F6CBD), 4/8dp corner radii, layered acrylic-
+// like header surface, elevation cards with 1dp neutral strokes, Segoe-style
+// type ramp (28/20/14/12), 4dp spacing grid, light + dark token sets.
 public class MainActivity extends Activity {
     static final int PICK_LOGINS = 1, PICK_KEY = 2, SAVE_CSV = 3, SAVE_TXT = 4;
     Uri loginsUri, keyUri;
     EditText passBox;
-    TextView status;
+    TextView status, loginsState, keyState, resultsTitle;
+    TextView badge1, badge2, badge3;
+    LinearLayout resultsCard, resultsList;
     List<String[]> rows;
+    boolean dark, passVisible;
+
+    // Fluent 2 tokens (light / dark)
+    int bg, card, stroke, text1, text2, fieldBg;
+    static final int BRAND = 0xFF0F6CBD, BRAND_HOVER = 0xFF115EA3,
+            BRAND_PRESSED = 0xFF0C3B5E, BRAND_TINT = 0xFFEBF3FC,
+            SUCCESS = 0xFF107C10, DANGER = 0xFFC50F1F;
+
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = 40;
-        root.setPadding(pad, pad, pad, pad);
-
-        TextView title = new TextView(this);
-        title.setText("Firefox Passwords - local only, no internet");
-        title.setTextSize(20);
-        root.addView(title);
-
-        root.addView(button("1) Choose logins.json", new View.OnClickListener() { public void onClick(View v) { pick(PICK_LOGINS); } }));
-        root.addView(button("2) Choose key4.db", new View.OnClickListener() { public void onClick(View v) { pick(PICK_KEY); } }));
-
-        TextView label = new TextView(this);
-        label.setText("Primary Password (leave empty if not enabled):");
-        root.addView(label);
-        passBox = new EditText(this);
-        passBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        root.addView(passBox);
-
-        root.addView(button("3) Decrypt", new View.OnClickListener() { public void onClick(View v) { decrypt(); } }));
-        root.addView(button("4) Save CSV (for Brave import)", new View.OnClickListener() { public void onClick(View v) { save(SAVE_CSV, "passwords.csv", "text/csv"); } }));
-        root.addView(button("Save TXT (readable)", new View.OnClickListener() { public void onClick(View v) { save(SAVE_TXT, "passwords.txt", "text/plain"); } }));
-
-        status = new TextView(this);
-        status.setText("Pick the two files from your Firefox backup folder on this phone.");
-        root.addView(status);
+        dark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        bg      = dark ? 0xFF292929 : 0xFFF5F5F5;  // neutralBackground2 / 1
+        card    = dark ? 0xFF333333 : 0xFFFFFFFF;  // neutralBackground1
+        stroke  = dark ? 0xFF484848 : 0xFFE0E0E0;  // neutralStroke1
+        text1   = dark ? 0xFFFFFFFF : 0xFF242424;  // neutralForeground1
+        text2   = dark ? 0xFFD6D6D6 : 0xFF616161;  // neutralForeground2
+        fieldBg = dark ? 0xFF292929 : 0xFFFFFFFF;
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(bg);
+        scroll.setFillViewport(true);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         scroll.addView(root);
         setContentView(scroll);
+
+        root.addView(header());
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(16), dp(16), dp(16), dp(32));
+        root.addView(body);
+
+        // ---- Card 1: pick files ----
+        LinearLayout c1 = card();
+        c1.addView(cardTitle("١  •  اختيار ملفات النسخة الاحتياطية"));
+        badge1 = badge("1");
+        loginsState = caption("لم يُختَر بعد");
+        c1.addView(fileRow(badge1, "logins.json", "ملف تسجيلات الدخول المشفرة", loginsState,
+                new View.OnClickListener() { public void onClick(View v) { pick(PICK_LOGINS); } }));
+        c1.addView(divider());
+        badge2 = badge("2");
+        keyState = caption("لم يُختَر بعد");
+        c1.addView(fileRow(badge2, "key4.db", "قاعدة بيانات المفتاح الرئيسي", keyState,
+                new View.OnClickListener() { public void onClick(View v) { pick(PICK_KEY); } }));
+        body.addView(c1);
+
+        // ---- Card 2: primary password + decrypt ----
+        LinearLayout c2 = card();
+        c2.addView(cardTitle("٢  •  كلمة السر الرئيسية وفك التشفير"));
+        TextView label = bodyText("كلمة السر الرئيسية (اتركها فارغة إن لم تكن مفعّلة)");
+        c2.addView(label);
+        LinearLayout passRow = new LinearLayout(this);
+        passRow.setOrientation(LinearLayout.HORIZONTAL);
+        passRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        pp.setMarginEnd(dp(8));
+        passBox = new EditText(this);
+        passBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        passBox.setHint("Primary Password");
+        passBox.setTextSize(14);
+        passBox.setTextColor(text1);
+        passBox.setHintTextColor(text2);
+        passBox.setPadding(dp(12), 0, dp(12), 0);
+        passBox.setBackground(fieldBackground());
+        passBox.setLayoutParams(pp);
+        passRow.addView(passBox);
+        final Button eye = secondaryButton("إظهار");
+        eye.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                passVisible = !passVisible;
+                passBox.setInputType(InputType.TYPE_CLASS_TEXT | (passVisible
+                        ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                        : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+                passBox.setSelection(passBox.getText().length());
+                eye.setText(passVisible ? "إخفاء" : "إظهار");
+            }
+        });
+        passRow.addView(eye);
+        LinearLayout.LayoutParams prp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        prp.topMargin = dp(8);
+        passRow.setLayoutParams(prp);
+        c2.addView(passRow);
+
+        Button decryptBtn = primaryButton("🔓  فك التشفير");
+        LinearLayout.LayoutParams dbp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+        dbp.topMargin = dp(16);
+        decryptBtn.setLayoutParams(dbp);
+        decryptBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { decrypt(); }
+        });
+        badge3 = badge("3");
+        LinearLayout decRow = new LinearLayout(this);
+        decRow.setOrientation(LinearLayout.HORIZONTAL);
+        decRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams brp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        brp.setMarginEnd(dp(12));
+        badge3.setLayoutParams(brp);
+        decRow.addView(badge3);
+        LinearLayout.LayoutParams drp = new LinearLayout.LayoutParams(0, dp(48), 1f);
+        decryptBtn.setLayoutParams(drp);
+        decRow.addView(decryptBtn);
+        LinearLayout.LayoutParams drowp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        drowp.topMargin = dp(16);
+        decRow.setLayoutParams(drowp);
+        c2.addView(decRow);
+        body.addView(c2);
+
+        // ---- InfoBar status ----
+        body.addView(infoBar());
+
+        // ---- Results card (hidden until decrypted) ----
+        resultsCard = card();
+        resultsTitle = cardTitle("النتيجة");
+        resultsCard.addView(resultsTitle);
+        resultsList = new LinearLayout(this);
+        resultsList.setOrientation(LinearLayout.VERTICAL);
+        resultsCard.addView(resultsList);
+        resultsCard.setVisibility(View.GONE);
+        body.addView(resultsCard);
+
+        // ---- Card 3: export ----
+        LinearLayout c3 = card();
+        c3.addView(cardTitle("٣  •  التصدير"));
+        Button csv = primaryButton("حفظ CSV  —  للاستيراد في Brave");
+        csv.setLayoutParams(fullBtn());
+        csv.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { save(SAVE_CSV, "passwords.csv", "text/csv"); }
+        });
+        c3.addView(csv);
+        Button txt = secondaryButton("حفظ TXT  —  نسخة مقروءة");
+        LinearLayout.LayoutParams tp = fullBtn(); tp.topMargin = dp(8);
+        txt.setLayoutParams(tp);
+        txt.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { save(SAVE_TXT, "passwords.txt", "text/plain"); }
+        });
+        c3.addView(txt);
+        TextView warn = caption("⚠  الملف المُصدَّر يحتوي كلمات سر مكشوفة: استورده ثم احذفه فوراً، ولا تشاركه مع أحد.");
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wp.topMargin = dp(12);
+        warn.setLayoutParams(wp);
+        c3.addView(warn);
+        body.addView(c3);
+
+        TextView foot = caption("Fluent UI  •  يعمل بالكامل على الجهاز  •  لا صلاحية إنترنت في التطبيق");
+        foot.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        fp.topMargin = dp(8);
+        foot.setLayoutParams(fp);
+        body.addView(foot);
     }
 
-    Button button(String text, View.OnClickListener click) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setOnClickListener(click);
+    // ---------- Fluent building blocks ----------
+
+    View header() {
+        // Acrylic-like layered surface: brand gradient + translucent sheen.
+        LinearLayout h = new LinearLayout(this);
+        h.setOrientation(LinearLayout.VERTICAL);
+        h.setPadding(dp(20), dp(36), dp(20), dp(24));
+        GradientDrawable base = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF0C3B5E, BRAND, 0xFF2B88D8});
+        GradientDrawable sheen = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x33FFFFFF, 0x00FFFFFF});
+        h.setBackground(new LayerDrawable(new GradientDrawable[]{base, sheen}));
+
+        TextView icon = new TextView(this);
+        icon.setText("🔑");
+        icon.setTextSize(30);
+        h.addView(icon);
+
+        TextView title = new TextView(this);
+        title.setText("كلمات سر فايرفوكس");
+        title.setTextSize(28);                       // Fluent Title ramp
+        title.setTextColor(Color.WHITE);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        LinearLayout.LayoutParams tip = wrap(); tip.topMargin = dp(8);
+        title.setLayoutParams(tip);
+        h.addView(title);
+
+        TextView sub = new TextView(this);
+        sub.setText("فك تشفير نسخة Firefox الاحتياطية على جهازك وتصديرها إلى Brave");
+        sub.setTextSize(14);
+        sub.setTextColor(0xE6FFFFFF);
+        LinearLayout.LayoutParams sp = wrap(); sp.topMargin = dp(4);
+        sub.setLayoutParams(sp);
+        h.addView(sub);
+
+        TextView pill = new TextView(this);
+        pill.setText("🛡  محلي ١٠٠٪  •  بدون إنترنت  •  بدون حسابات");
+        pill.setTextSize(12);
+        pill.setTextColor(Color.WHITE);
+        pill.setPadding(dp(12), dp(6), dp(12), dp(6));
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(0x33FFFFFF);
+        pillBg.setCornerRadius(dp(999));
+        pillBg.setStroke(dp(1), 0x66FFFFFF);
+        pill.setBackground(pillBg);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.topMargin = dp(16);
+        pill.setLayoutParams(plp);
+        h.addView(pill);
+        return h;
+    }
+
+    LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        GradientDrawable bgd = new GradientDrawable();
+        bgd.setColor(card);
+        bgd.setCornerRadius(dp(8));                  // Fluent card radius
+        bgd.setStroke(dp(1), stroke);
+        c.setBackground(bgd);
+        c.setElevation(dp(2));                       // Fluent shadow 4-ish
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.bottomMargin = dp(16);
+        c.setLayoutParams(p);
+        return c;
+    }
+
+    TextView cardTitle(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(20);                           // Fluent Subtitle ramp
+        t.setTextColor(text1);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        LinearLayout.LayoutParams p = wrap(); p.bottomMargin = dp(12);
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    TextView bodyText(String s) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(14); t.setTextColor(text1);
+        return t;
+    }
+
+    TextView caption(String s) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(12); t.setTextColor(text2);
+        return t;
+    }
+
+    TextView badge(String n) {
+        TextView b = new TextView(this);
+        b.setText(n);
+        b.setTextSize(14);
+        b.setTextColor(Color.WHITE);
+        b.setGravity(Gravity.CENTER);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(BRAND);
+        b.setBackground(d);
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(28), dp(28)));
         return b;
     }
+
+    void badgeDone(TextView b) {
+        b.setText("✓");
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(SUCCESS);
+        b.setBackground(d);
+    }
+
+    View divider() {
+        View v = new View(this);
+        v.setBackgroundColor(stroke);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        p.topMargin = dp(12); p.bottomMargin = dp(12);
+        v.setLayoutParams(p);
+        return v;
+    }
+
+    View fileRow(TextView badge, String name, String desc, TextView state,
+                 View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        bp.setMarginEnd(dp(12));
+        badge.setLayoutParams(bp);
+        row.addView(badge);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView n = bodyText(name);
+        n.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        texts.addView(n);
+        texts.addView(caption(desc));
+        texts.addView(state);
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button pick = secondaryButton("اختيار…");
+        pick.setOnClickListener(click);
+        row.addView(pick);
+        return row;
+    }
+
+    GradientDrawable rounded(int fill, int strokeColor, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(fill);
+        d.setCornerRadius(dp(radiusDp));
+        if (strokeColor != 0) d.setStroke(dp(1), strokeColor);
+        return d;
+    }
+
+    Button primaryButton(String s) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setTextSize(14);
+        b.setTextColor(Color.WHITE);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setAllCaps(false);
+        StateListDrawable bgd = new StateListDrawable();
+        bgd.addState(new int[]{android.R.attr.state_pressed}, rounded(BRAND_PRESSED, 0, 4));
+        bgd.addState(new int[]{}, rounded(BRAND, 0, 4));
+        b.setBackground(bgd);
+        b.setStateListAnimator(null);
+        return b;
+    }
+
+    Button secondaryButton(String s) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setTextSize(14);
+        b.setTextColor(text1);
+        b.setAllCaps(false);
+        StateListDrawable bgd = new StateListDrawable();
+        bgd.addState(new int[]{android.R.attr.state_pressed},
+                rounded(dark ? 0xFF3D3D3D : 0xFFF0F0F0, stroke, 4));
+        bgd.addState(new int[]{}, rounded(card, stroke, 4));
+        b.setBackground(bgd);
+        b.setStateListAnimator(null);
+        b.setMinHeight(dp(40));
+        return b;
+    }
+
+    LayerDrawable fieldBackground() {
+        // Fluent text field: neutral stroke + 2dp brand underline.
+        GradientDrawable box = rounded(fieldBg, dark ? 0xFF6E6E6E : 0xFFD1D1D1, 4);
+        GradientDrawable line = new GradientDrawable();
+        line.setColor(BRAND);
+        LayerDrawable layers = new LayerDrawable(new GradientDrawable[]{box, line});
+        layers.setLayerInset(1, dp(8), dp(38), dp(8), 0);
+        return layers;
+    }
+
+    View infoBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(12), dp(12), dp(12), dp(12));
+        bar.setBackground(rounded(dark ? 0xFF0C2E4A : BRAND_TINT, 0, 4));
+        TextView icon = new TextView(this);
+        icon.setText("ⓘ");
+        icon.setTextSize(16);
+        icon.setTextColor(dark ? 0xFF9CC8F0 : BRAND);
+        LinearLayout.LayoutParams ip = wrap(); ip.setMarginEnd(dp(8));
+        icon.setLayoutParams(ip);
+        bar.addView(icon);
+        status = new TextView(this);
+        status.setText("اختر الملفين من مجلد نسخة Firefox الاحتياطية على هذا الهاتف.");
+        status.setTextSize(14);
+        status.setTextColor(text1);
+        bar.addView(status, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.bottomMargin = dp(16);
+        bar.setLayoutParams(p);
+        return bar;
+    }
+
+    LinearLayout.LayoutParams wrap() {
+        return new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+    }
+
+    LinearLayout.LayoutParams fullBtn() {
+        return new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48));
+    }
+
+    void showResults() {
+        resultsList.removeAllViews();
+        resultsTitle.setText("النتيجة  •  " + rows.size() + " تسجيل دخول");
+        for (final String[] r : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            TextView site = bodyText(r[0]);
+            site.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            texts.addView(site);
+            texts.addView(caption(r[1] + "   •   ••••••••"));
+            row.addView(texts, new LinearLayout.LayoutParams(0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            Button copy = secondaryButton("نسخ كلمة السر");
+            copy.setTextSize(12);
+            copy.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    ClipboardManager cm = (ClipboardManager)
+                            getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("password", r[2]));
+                    toast("نُسخت كلمة سر " + r[0]);
+                }
+            });
+            row.addView(copy);
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rp.topMargin = dp(8); rp.bottomMargin = dp(8);
+            row.setLayoutParams(rp);
+            resultsList.addView(row);
+            resultsList.addView(divider());
+        }
+        resultsCard.setVisibility(View.VISIBLE);
+    }
+
+    // ---------- Actions (functionality unchanged) ----------
 
     void pick(int code) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -97,7 +509,7 @@ public class MainActivity extends Activity {
     }
 
     void save(int code, String name, String type) {
-        if (rows == null || rows.isEmpty()) { toast("Decrypt first"); return; }
+        if (rows == null || rows.isEmpty()) { toast("فك التشفير أولاً"); return; }
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType(type);
@@ -110,24 +522,39 @@ public class MainActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         try {
-            if (code == PICK_LOGINS) { loginsUri = uri; status.setText("logins.json chosen. Now choose key4.db."); }
-            else if (code == PICK_KEY) { keyUri = uri; status.setText("key4.db chosen. Press Decrypt."); }
-            else if (code == SAVE_CSV) { write(uri, buildCsv()); status.setText("CSV saved (" + rows.size() + "). Import it, then delete it."); }
-            else if (code == SAVE_TXT) { write(uri, buildTxt()); status.setText("TXT saved (" + rows.size() + "). Keep it private."); }
+            if (code == PICK_LOGINS) {
+                loginsUri = uri; badgeDone(badge1);
+                loginsState.setText("✓ تم الاختيار");
+                loginsState.setTextColor(SUCCESS);
+                status.setText("تم اختيار logins.json. الآن اختر key4.db.");
+            } else if (code == PICK_KEY) {
+                keyUri = uri; badgeDone(badge2);
+                keyState.setText("✓ تم الاختيار");
+                keyState.setTextColor(SUCCESS);
+                status.setText("تم اختيار key4.db. اضغط «فك التشفير».");
+            } else if (code == SAVE_CSV) {
+                write(uri, buildCsv());
+                status.setText("حُفظ CSV (" + rows.size() + "). استورده في Brave ثم احذفه.");
+            } else if (code == SAVE_TXT) {
+                write(uri, buildTxt());
+                status.setText("حُفظ TXT (" + rows.size() + "). احتفظ به في مكان خاص.");
+            }
         } catch (Exception e) {
-            status.setText("Error: " + e.getMessage());
+            status.setText("خطأ: " + e.getMessage());
         }
     }
 
     void decrypt() {
         try {
-            if (loginsUri == null || keyUri == null) { toast("Choose both files first"); return; }
+            if (loginsUri == null || keyUri == null) { toast("اختر الملفين أولاً"); return; }
             File keyFile = copyToCache(keyUri, "key4.db");
             String json = new String(readAll(loginsUri), StandardCharsets.UTF_8);
             rows = Decryptor.decryptAll(keyFile, json, passBox.getText().toString());
-            status.setText("Decrypted " + rows.size() + " logins. Now save CSV or TXT.");
+            badgeDone(badge3);
+            status.setText("تم فك تشفير " + rows.size() + " تسجيل دخول. الآن صدّر CSV أو TXT.");
+            showResults();
         } catch (Exception e) {
-            status.setText("Error: " + e.getMessage());
+            status.setText("خطأ: " + e.getMessage());
         }
     }
 

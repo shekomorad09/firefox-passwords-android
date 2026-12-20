@@ -15,12 +15,14 @@ rm -rf build
 mkdir -p build/classes build/dex
 
 # 1) Link resources + manifest into an unsigned APK skeleton
+"$BUILD_TOOLS/aapt2" compile --dir app/src/main/res -o build/res.zip
 "$BUILD_TOOLS/aapt2" link \
   -o build/unsigned.apk \
+  -R build/res.zip \
   -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 28 \
-  --version-code 1 --version-name 1.0
+  --version-code 2 --version-name 1.1
 
 # 2) Compile Java
 javac -source 8 -target 8 -classpath "$ANDROID_JAR" \
