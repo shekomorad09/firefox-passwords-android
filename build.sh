@@ -21,7 +21,7 @@ mkdir -p build/classes build/dex
   -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
   --min-sdk-version 26 --target-sdk-version 28 \
-  --version-code 2 --version-name 1.1 \
+  --version-code 3 --version-name 1.2 \
   build/res.zip
 
 # 2) Compile Java

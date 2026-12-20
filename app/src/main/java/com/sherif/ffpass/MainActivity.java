@@ -2,6 +2,7 @@ package com.sherif.ffpass;
 
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -14,10 +15,15 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.WindowManager;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -39,6 +45,10 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.LinkedHashSet;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -56,13 +66,18 @@ import javax.crypto.spec.SecretKeySpec;
 // like header surface, elevation cards with 1dp neutral strokes, Segoe-style
 // type ramp (28/20/14/12), 4dp spacing grid, light + dark token sets.
 public class MainActivity extends Activity {
-    static final int PICK_LOGINS = 1, PICK_KEY = 2, SAVE_CSV = 3, SAVE_TXT = 4;
+    static final int PICK_LOGINS = 1, PICK_KEY = 2, SAVE_CSV = 3, SAVE_TXT = 4,
+            PICK_COOKIES = 5, PICK_SESSION = 6, SAVE_COOKIES = 7, SAVE_LINKS = 8;
     Uri loginsUri, keyUri;
     EditText passBox;
     TextView status, loginsState, keyState, resultsTitle;
     TextView badge1, badge2, badge3;
     LinearLayout resultsCard, resultsList;
     List<String[]> rows;
+    List<String[]> cookieRows; // host,name,value,path,expiry,secure,httpOnly
+    List<String> sessionUrls;
+    TextView cookiesState, sessionState, cookiesTitle;
+    LinearLayout cookiesCard, cookiesList;
     boolean dark, passVisible;
 
     // Fluent 2 tokens (light / dark)
@@ -75,6 +90,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE);
         dark = (getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         bg      = dark ? 0xFF292929 : 0xFFF5F5F5;  // neutralBackground2 / 1
@@ -214,6 +231,8 @@ public class MainActivity extends Activity {
         warn.setLayoutParams(wp);
         c3.addView(warn);
         body.addView(c3);
+
+        body.addView(cookiesCard());
 
         TextView foot = caption("Fluent UI  •  يعمل بالكامل على الجهاز  •  لا صلاحية إنترنت في التطبيق");
         foot.setGravity(Gravity.CENTER);
@@ -427,6 +446,215 @@ public class MainActivity extends Activity {
         return layers;
     }
 
+
+    LinearLayout cookiesCard() {
+        LinearLayout c = card();
+        c.addView(cardTitle("٤  •  الكوكيز والجلسات والروابط"));
+        TextView warn = caption("⚠  الكوكيز تعادل تسجيل دخولك: لا تشاركها ولا ترفعها لأي موقع. "
+                + "الروابط وحدها لا تفتح حسابك؛ لازم تستورد cookies.txt في متصفح يدعم الاستيراد أولاً، "
+                + "وصلاحية الجلسة يقررها الموقع نفسه وقد تكون منتهية أو ملغاة.");
+        c.addView(warn);
+        cookiesState = caption("لم يُختَر بعد");
+        c.addView(fileRow(badge("🍪"), "cookies.sqlite", "كوكيز Firefox من النسخة الاحتياطية", cookiesState,
+                new View.OnClickListener() { public void onClick(View v) { pick(PICK_COOKIES); } }));
+        c.addView(divider());
+        sessionState = caption("لم يُختَر بعد");
+        c.addView(fileRow(badge("🗂"), "sessionstore.jsonlz4", "تبويبات وجلسة Firefox المحفوظة (اختياري)", sessionState,
+                new View.OnClickListener() { public void onClick(View v) { pick(PICK_SESSION); } }));
+        Button exp = primaryButton("حفظ cookies.txt  —  Netscape للاستيراد في المتصفح");
+        exp.setLayoutParams(fullBtn());
+        exp.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { saveCookies(); } });
+        c.addView(exp);
+        Button links = secondaryButton("حفظ links.txt  —  روابط المواقع والتبويبات");
+        LinearLayout.LayoutParams lp = fullBtn(); lp.topMargin = dp(8);
+        links.setLayoutParams(lp);
+        links.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { saveLinks(); } });
+        c.addView(links);
+        cookiesTitle = cardTitle("المواقع والانتهاء");
+        cookiesList = new LinearLayout(this);
+        cookiesList.setOrientation(LinearLayout.VERTICAL);
+        cookiesCard = c;
+        c.addView(cookiesTitle);
+        c.addView(cookiesList);
+        cookiesTitle.setVisibility(View.GONE);
+        return c;
+    }
+
+    void saveCookies() {
+        if (cookieRows == null || cookieRows.isEmpty()) { toast("اختر cookies.sqlite أولاً"); return; }
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "cookies.txt");
+        startActivityForResult(i, SAVE_COOKIES);
+    }
+    void saveLinks() {
+        if ((cookieRows == null || cookieRows.isEmpty())
+                && (sessionUrls == null || sessionUrls.isEmpty())) {
+            toast("اختر cookies.sqlite أو sessionstore.jsonlz4 أولاً"); return; }
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE); i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "links.txt");
+        startActivityForResult(i, SAVE_LINKS);
+    }
+
+    void importCookies(Uri uri) throws Exception {
+        File f = copyToCache(uri, "cookies.sqlite");
+        try {
+            cookieRows = new ArrayList<>();
+            SQLiteDatabase db = SQLiteDatabase.openDatabase(
+                    f.getAbsolutePath(), null, SQLiteDatabase.OPEN_READONLY);
+            try (Cursor cur = db.rawQuery(
+                    "SELECT host,name,value,path,expiry,isSecure,isHttpOnly FROM moz_cookies ORDER BY host,name", null)) {
+                while (cur.moveToNext()) cookieRows.add(new String[]{
+                        nz(cur.getString(0)), nz(cur.getString(1)), nz(cur.getString(2)),
+                        nz(cur.getString(3)).isEmpty() ? "/" : cur.getString(3),
+                        String.valueOf(cur.getLong(4)),
+                        String.valueOf(cur.getInt(5)), String.valueOf(cur.getInt(6))});
+            } finally { db.close(); }
+        } finally { secureDelete(f); }
+        cookiesState.setText("✓ " + cookieRows.size() + " كوكي");
+        cookiesState.setTextColor(SUCCESS);
+        showCookies();
+        status.setText("تم استيراد " + cookieRows.size() + " كوكي محلياً. صدّر cookies.txt ثم links.txt.");
+    }
+
+    void importSession(Uri uri) throws Exception {
+        byte[] raw = readAll(uri);
+        String json = new String(MozLz4.decompress(raw), StandardCharsets.UTF_8);
+        sessionUrls = new ArrayList<>();
+        collectUrls(new JSONObject(json), sessionUrls);
+        sessionUrls = new ArrayList<>(new LinkedHashSet<>(sessionUrls));
+        sessionState.setText("✓ " + sessionUrls.size() + " رابط تبويب");
+        sessionState.setTextColor(SUCCESS);
+        showCookies();
+        status.setText("تمت قراءة الجلسة: " + sessionUrls.size() + " رابط. صلاحية الدخول يقررها كل موقع.");
+    }
+
+    // Collect tab entry URLs from sessionstore (windows/tabs/entries, closed tabs).
+    void collectUrls(Object o, List<String> out) throws Exception {
+        if (o instanceof JSONObject) {
+            JSONObject j = (JSONObject) o;
+            JSONArray names = j.names();
+            if (names == null) return;
+            for (int i = 0; i < names.length(); i++) {
+                String k = names.getString(i); Object v = j.get(k);
+                if (k.equals("url") && v instanceof String) {
+                    String u = (String) v;
+                    if (u.startsWith("http://") || u.startsWith("https://")) out.add(u);
+                } else collectUrls(v, out);
+            }
+        } else if (o instanceof JSONArray) {
+            JSONArray a = (JSONArray) o;
+            for (int i = 0; i < a.length(); i++) collectUrls(a.get(i), out);
+        }
+    }
+
+    void showCookies() {
+        cookiesList.removeAllViews();
+        long now = System.currentTimeMillis() / 1000;
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        int shown = 0;
+        if (cookieRows != null) for (String[] r : cookieRows) {
+            if (!seen.add(r[0])) continue;
+            long exp = Long.parseLong(r[4]);
+            String when = exp <= now ? "منتهية" : "تنتهي " + fmt.format(new Date(exp * 1000));
+            cookiesList.addView(caption(r[0] + "  •  " + when));
+            if (++shown >= 100) break;
+        }
+        if (sessionUrls != null) for (String u : sessionUrls) {
+            if (shown >= 100) break;
+            cookiesList.addView(caption("🗂 " + u)); shown++;
+        }
+        cookiesTitle.setVisibility(shown > 0 ? View.VISIBLE : View.GONE);
+    }
+
+    String buildCookiesTxt() {
+        long now = System.currentTimeMillis() / 1000;
+        StringBuilder sb = new StringBuilder(
+            "# Netscape HTTP Cookie File\n# Exported locally. Treat as passwords: import then delete.\n");
+        for (String[] r : cookieRows) {
+            long exp = Long.parseLong(r[4]);
+            if (exp <= now) continue; // expired cookies cannot restore a session
+            String host = r[0];
+            if ("1".equals(r[6])) sb.append("#HttpOnly_");
+            sb.append(host).append('\t')
+              .append(host.startsWith(".") ? "TRUE" : "FALSE").append('\t')
+              .append(r[3]).append('\t')
+              .append("1".equals(r[5]) ? "TRUE" : "FALSE").append('\t')
+              .append(exp).append('\t').append(r[1]).append('\t').append(r[2]).append('\n');
+        }
+        return sb.toString();
+    }
+
+    String buildLinksTxt() {
+        long now = System.currentTimeMillis() / 1000;
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        StringBuilder sb = new StringBuilder(
+            "# Links only do not log you in. Import cookies.txt into your browser first.\n"
+            + "# Session validity is decided by each site; expired/revoked sessions will ask to sign in.\n");
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        if (sessionUrls != null) for (String u : sessionUrls)
+            if (seen.add(u)) sb.append(u).append('\n');
+        if (cookieRows != null) for (String[] r : cookieRows) {
+            String host = r[0].startsWith(".") ? r[0].substring(1) : r[0];
+            String u = "https://" + host + "/";
+            long exp = Long.parseLong(r[4]);
+            if (seen.add(u)) sb.append(u).append("  # cookie ")
+                    .append(exp <= now ? "expired" : "expires " + fmt.format(new Date(exp * 1000)))
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    static String nz(String s) { return s == null ? "" : s; }
+
+    void secureDelete(File f) {
+        try {
+            if (f.exists()) {
+                long len = f.length();
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    byte[] zeros = new byte[8192];
+                    for (long w = 0; w < len; w += zeros.length)
+                        out.write(zeros, 0, (int) Math.min(zeros.length, len - w));
+                }
+                f.delete();
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // Mozilla sessionstore.jsonlz4: "mozLz40\0" + uint32 LE size + LZ4 block.
+    static class MozLz4 {
+        static byte[] decompress(byte[] in) throws Exception {
+            byte[] magic = {'m','o','z','L','z','4','0',0};
+            if (in.length < 12) throw new Exception("sessionstore file too small");
+            for (int i = 0; i < 8; i++)
+                if (in[i] != magic[i]) throw new Exception("Not a sessionstore.jsonlz4 file");
+            int size = (in[8] & 0xFF) | ((in[9] & 0xFF) << 8)
+                    | ((in[10] & 0xFF) << 16) | ((in[11] & 0xFF) << 24);
+            if (size < 0 || size > 64 * 1024 * 1024) throw new Exception("Bad session size");
+            byte[] out = new byte[size];
+            int ip = 12, op = 0;
+            while (ip < in.length) {
+                int token = in[ip++] & 0xFF;
+                int lit = token >>> 4;
+                if (lit == 15) { int b; do { b = in[ip++] & 0xFF; lit += b; } while (b == 255); }
+                System.arraycopy(in, ip, out, op, lit); ip += lit; op += lit;
+                if (ip >= in.length) break;
+                int offset = (in[ip] & 0xFF) | ((in[ip + 1] & 0xFF) << 8); ip += 2;
+                if (offset == 0 || offset > op) throw new Exception("Bad LZ4 offset");
+                int match = token & 0x0F;
+                if (match == 15) { int b; do { b = in[ip++] & 0xFF; match += b; } while (b == 255); }
+                match += 4;
+                for (int i = 0; i < match; i++) { out[op] = out[op - offset]; op++; }
+            }
+            if (op != size) throw new Exception("Session decompress size mismatch");
+            return out;
+        }
+    }
+
     View infoBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -482,10 +710,28 @@ public class MainActivity extends Activity {
             copy.setTextSize(12);
             copy.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    ClipboardManager cm = (ClipboardManager)
+                    final ClipboardManager cm = (ClipboardManager)
                             getSystemService(Context.CLIPBOARD_SERVICE);
-                    cm.setPrimaryClip(ClipData.newPlainText("password", r[2]));
-                    toast("نُسخت كلمة سر " + r[0]);
+                    ClipData clip = ClipData.newPlainText("password", r[2]);
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        PersistableBundle extras = new PersistableBundle();
+                        extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                        clip.getDescription().setExtras(extras);
+                    }
+                    cm.setPrimaryClip(clip);
+                    toast("نُسخت كلمة سر " + r[0] + " — تُمسح من الحافظة بعد 30 ثانية");
+                    new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                        public void run() {
+                            try {
+                                ClipData cur = cm.getPrimaryClip();
+                                if (cur != null && cur.getItemCount() > 0
+                                        && r[2].equals(String.valueOf(cur.getItemAt(0).getText()))) {
+                                    if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip();
+                                    else cm.setPrimaryClip(ClipData.newPlainText("", ""));
+                                }
+                            } catch (Exception ignored) { }
+                        }
+                    }, 30000);
                 }
             });
             row.addView(copy);
@@ -535,6 +781,16 @@ public class MainActivity extends Activity {
             } else if (code == SAVE_CSV) {
                 write(uri, buildCsv());
                 status.setText("حُفظ CSV (" + rows.size() + "). استورده في Brave ثم احذفه.");
+            } else if (code == PICK_COOKIES) {
+                importCookies(uri);
+            } else if (code == PICK_SESSION) {
+                importSession(uri);
+            } else if (code == SAVE_COOKIES) {
+                write(uri, buildCookiesTxt());
+                status.setText("حُفظ cookies.txt. استورده في المتصفح ثم احذفه فوراً.");
+            } else if (code == SAVE_LINKS) {
+                write(uri, buildLinksTxt());
+                status.setText("حُفظ links.txt. افتح الروابط بعد استيراد الكوكيز.");
             } else if (code == SAVE_TXT) {
                 write(uri, buildTxt());
                 status.setText("حُفظ TXT (" + rows.size() + "). احتفظ به في مكان خاص.");
@@ -545,9 +801,10 @@ public class MainActivity extends Activity {
     }
 
     void decrypt() {
+        File keyFile = null;
         try {
             if (loginsUri == null || keyUri == null) { toast("اختر الملفين أولاً"); return; }
-            File keyFile = copyToCache(keyUri, "key4.db");
+            keyFile = copyToCache(keyUri, "key4.db");
             String json = new String(readAll(loginsUri), StandardCharsets.UTF_8);
             rows = Decryptor.decryptAll(keyFile, json, passBox.getText().toString());
             badgeDone(badge3);
@@ -555,6 +812,9 @@ public class MainActivity extends Activity {
             showResults();
         } catch (Exception e) {
             status.setText("خطأ: " + e.getMessage());
+        } finally {
+            if (keyFile != null) secureDelete(keyFile);
+            if (passBox != null) passBox.setText("");
         }
     }
 
@@ -641,6 +901,8 @@ public class MainActivity extends Activity {
 
         static byte[] decryptPbe(byte[] der, byte[] globalSalt, String master) throws Exception {
             Node root = Node.parseAll(der);
+            if (root.tag != 0x30 || root.children.size() != 2)
+                throw new Exception("Bad PBE structure in key4.db");
             Node alg = root.children.get(0);
             String oid = Node.oid(alg.children.get(0).value);
             byte[] cipher = root.children.get(1).value;
@@ -656,42 +918,108 @@ public class MainActivity extends Activity {
                 byte[] tk = hmacSha1(chp, pes);
                 byte[] k2 = hmacSha1(chp, concat(tk, entrySalt));
                 byte[] k = concat(k1, k2);
-                return crypt("DESede/CBC/NoPadding", "DESede",
+                return unpad(crypt("DESede/CBC/NoPadding", "DESede",
                         Arrays.copyOfRange(k, 0, 24),
-                        Arrays.copyOfRange(k, k.length - 8, k.length), cipher);
+                        Arrays.copyOfRange(k, k.length - 8, k.length), cipher), 8);
             }
-            if (oid.equals("1.2.840.113549.1.5.13")) { // PBES2 / PBKDF2-HMAC-SHA256 / AES-256-CBC
+            if (oid.equals("1.2.840.113549.1.5.13")) { // PBES2
                 Node pbes2 = alg.children.get(1);
-                Node params = pbes2.children.get(0).children.get(1);
+                Node kdf = pbes2.children.get(0);
+                if (!Node.oid(kdf.children.get(0).value).equals("1.2.840.113549.1.5.12"))
+                    throw new Exception("Unsupported PBES2 KDF");
+                Node params = kdf.children.get(1);
                 byte[] entrySalt = params.children.get(0).value;
                 int iterations = (int) Node.intVal(params.children.get(1).value);
-                int keyLength = (int) Node.intVal(params.children.get(2).value);
-                byte[] ivRaw = pbes2.children.get(1).children.get(1).value;
-                byte[] iv = ivRaw.length == 14 ? concat(new byte[]{0x04, 0x0E}, ivRaw) : ivRaw;
-                byte[] passwordHash = sha("SHA-256", concat(globalSalt, masterBytes));
-                // PBKDF2 with the raw hash bytes as password: use char[] trick via PBEKeySpec
-                // is lossy, so implement PBKDF2-HMAC-SHA256 manually.
-                byte[] key = pbkdf2Sha256(passwordHash, entrySalt, iterations, keyLength);
-                return crypt("AES/CBC/NoPadding", "AES", key, iv, cipher);
+                if (iterations <= 0) throw new Exception("Bad PBKDF2 iteration count");
+                Node enc = pbes2.children.get(1);
+                String encOid = Node.oid(enc.children.get(0).value);
+                int keyLength = encOid.equals("2.16.840.1.101.3.4.1.42") ? 32
+                        : encOid.equals("2.16.840.1.101.3.4.1.22") ? 24
+                        : encOid.equals("2.16.840.1.101.3.4.1.2") ? 16 : 0;
+                if (keyLength == 0) throw new Exception("Unsupported PBES2 cipher: " + encOid);
+                // RFC 8018: keyLength and prf are optional; absent PRF means
+                // hmacWithSHA1. Parse by position/type, branch on the PRF OID.
+                String prf = "HmacSHA1";
+                for (int i = 2; i < params.children.size(); i++) {
+                    Node opt = params.children.get(i);
+                    if (opt.tag == 0x02) keyLength = (int) Node.intVal(opt.value);
+                    else if (opt.tag == 0x30 && !opt.children.isEmpty()) {
+                        String prfOid = Node.oid(opt.children.get(0).value);
+                        if (prfOid.equals("1.2.840.113549.2.9")) prf = "HmacSHA256";
+                        else if (prfOid.equals("1.2.840.113549.2.7")) prf = "HmacSHA1";
+                        else throw new Exception("Unsupported PBKDF2 PRF: " + prfOid);
+                    }
+                }
+                if (keyLength <= 0 || keyLength > 64) throw new Exception("Bad PBKDF2 key length");
+                // NSS stores a 14-byte IV content; the AES IV is the whole
+                // OCTET STRING TLV (header + content). Derive it from the
+                // parsed node, never hardcode 04 0E.
+                Node ivNode = enc.children.get(1);
+                byte[] iv = ivNode.raw.length == 16 ? ivNode.raw
+                        : ivNode.value.length == 16 ? ivNode.value : null;
+                if (iv == null) throw new Exception("Bad PBES2 IV length");
+                // NSS pre-hash is always SHA-1(globalSalt + password),
+                // including the empty password when none was set.
+                byte[] passwordHash = sha("SHA-1", concat(globalSalt, masterBytes));
+                byte[] key = pbkdf2(passwordHash, entrySalt, iterations, keyLength, prf);
+                return unpad(crypt("AES/CBC/NoPadding", "AES", key, iv, cipher), 16);
             }
             throw new Exception("Unsupported encryption algorithm: " + oid);
         }
 
         static String decryptField(String base64, byte[] masterKey) throws Exception {
             Node root = Node.parseAll(Base64.decode(base64, Base64.DEFAULT));
-            String oid = Node.oid(root.children.get(0).children.get(0).value);
-            byte[] iv = root.children.get(0).children.get(1).value;
-            byte[] cipher = root.children.get(1).value;
+            Node alg = null, cipherNode = null;
+            // Default SDR form: SEQUENCE{alg, cipher}. Three-element form
+            // SEQUENCE{OCTET keyID, alg, cipher} only as a structural fallback.
+            if (root.tag == 0x30 && root.children.size() == 2
+                    && isSdrAlg(root.children.get(0)) && root.children.get(1).tag == 0x04) {
+                alg = root.children.get(0); cipherNode = root.children.get(1);
+            } else if (root.tag == 0x30 && root.children.size() == 3
+                    && root.children.get(0).tag == 0x04
+                    && isSdrAlg(root.children.get(1)) && root.children.get(2).tag == 0x04) {
+                alg = root.children.get(1); cipherNode = root.children.get(2);
+            } else throw new Exception("Bad SDR structure in logins.json");
+            String oid = Node.oid(alg.children.get(0).value);
+            byte[] iv = alg.children.get(1).value;
+            byte[] cipher = cipherNode.value;
             byte[] plain;
-            if (oid.equals("1.2.840.113549.3.7"))
-                plain = crypt("DESede/CBC/NoPadding", "DESede", Arrays.copyOfRange(masterKey, 0, 24), iv, cipher);
-            else if (oid.equals("2.16.840.1.101.3.4.1.42"))
-                plain = crypt("AES/CBC/NoPadding", "AES", Arrays.copyOfRange(masterKey, 0, 32), iv, cipher);
-            else throw new Exception("Unsupported login encryption: " + oid);
-            int pad = plain[plain.length - 1] & 0xFF;
-            if (pad < 1 || pad > 16 || pad > plain.length)
+            if (oid.equals("1.2.840.113549.3.7")) {
+                if (masterKey.length < 24 || iv.length != 8)
+                    throw new Exception("Bad 3DES SDR key/IV");
+                plain = unpad(crypt("DESede/CBC/NoPadding", "DESede",
+                        Arrays.copyOfRange(masterKey, 0, 24), iv, cipher), 8);
+            } else if (oid.equals("2.16.840.1.101.3.4.1.42")) {
+                if (masterKey.length < 32 || iv.length != 16)
+                    throw new Exception("Bad AES SDR key/IV");
+                plain = unpad(crypt("AES/CBC/NoPadding", "AES",
+                        Arrays.copyOfRange(masterKey, 0, 32), iv, cipher), 16);
+            } else throw new Exception("Unsupported login encryption: " + oid);
+            return new String(plain, StandardCharsets.UTF_8);
+        }
+
+        static boolean isSdrAlg(Node n) {
+            try {
+                if (n.tag != 0x30 || n.children.size() != 2
+                        || n.children.get(0).tag != 0x06 || n.children.get(1).tag != 0x04)
+                    return false;
+                String oid = Node.oid(n.children.get(0).value);
+                return oid.equals("1.2.840.113549.3.7")
+                        || oid.equals("2.16.840.1.101.3.4.1.42");
+            } catch (Exception e) { return false; }
+        }
+
+        // Strict PKCS#7: every pad byte must equal the pad length.
+        static byte[] unpad(byte[] plain, int blockSize) throws Exception {
+            if (plain.length == 0 || plain.length % blockSize != 0)
                 throw new Exception("Bad padding (wrong Primary Password?)");
-            return new String(plain, 0, plain.length - pad, StandardCharsets.UTF_8);
+            int pad = plain[plain.length - 1] & 0xFF;
+            if (pad < 1 || pad > blockSize || pad > plain.length)
+                throw new Exception("Bad padding (wrong Primary Password?)");
+            for (int i = plain.length - pad; i < plain.length; i++)
+                if ((plain[i] & 0xFF) != pad)
+                    throw new Exception("Bad padding (wrong Primary Password?)");
+            return Arrays.copyOfRange(plain, 0, plain.length - pad);
         }
 
         static byte[] crypt(String transformation, String keyAlg, byte[] key, byte[] iv, byte[] data) throws Exception {
@@ -710,11 +1038,12 @@ public class MainActivity extends Activity {
             return mac.doFinal(data);
         }
 
-        static byte[] pbkdf2Sha256(byte[] password, byte[] salt, int iterations, int keyLength) throws Exception {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(password, "HmacSHA256"));
+        static byte[] pbkdf2(byte[] password, byte[] salt, int iterations, int keyLength, String prf) throws Exception {
+            Mac mac = Mac.getInstance(prf);
+            mac.init(new SecretKeySpec(password, prf));
+            int hashLen = mac.getMacLength();
             byte[] result = new byte[keyLength];
-            int blocks = (keyLength + 31) / 32;
+            int blocks = (keyLength + hashLen - 1) / hashLen;
             for (int block = 1; block <= blocks; block++) {
                 mac.reset();
                 mac.update(salt);
@@ -726,8 +1055,8 @@ public class MainActivity extends Activity {
                     u = mac.doFinal(u);
                     for (int j = 0; j < t.length; j++) t[j] ^= u[j];
                 }
-                System.arraycopy(t, 0, result, (block - 1) * 32,
-                        Math.min(32, keyLength - (block - 1) * 32));
+                System.arraycopy(t, 0, result, (block - 1) * hashLen,
+                        Math.min(hashLen, keyLength - (block - 1) * hashLen));
             }
             return result;
         }
@@ -746,12 +1075,14 @@ public class MainActivity extends Activity {
     static class Node {
         int tag;
         byte[] value;
+        byte[] raw; // full TLV encoding
         List<Node> children = new ArrayList<>();
 
         static Node parseAll(byte[] data) { int[] pos = {0}; return parse(data, pos); }
 
         static Node parse(byte[] data, int[] pos) {
             Node n = new Node();
+            int start = pos[0];
             n.tag = data[pos[0]++] & 0xFF;
             int len = data[pos[0]++] & 0xFF;
             if ((len & 0x80) != 0) {
@@ -765,6 +1096,7 @@ public class MainActivity extends Activity {
                 n.value = Arrays.copyOfRange(data, pos[0], pos[0] + len);
                 pos[0] += len;
             }
+            n.raw = Arrays.copyOfRange(data, start, pos[0]);
             return n;
         }
 
