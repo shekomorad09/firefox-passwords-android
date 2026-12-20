@@ -2,6 +2,7 @@ package com.sherif.ffpass;
 
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
@@ -14,10 +15,15 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
 import android.text.InputType;
 import android.util.Base64;
 import android.view.Gravity;
+import android.view.WindowManager;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
@@ -84,6 +90,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE);
         dark = (getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         bg      = dark ? 0xFF292929 : 0xFFF5F5F5;  // neutralBackground2 / 1
@@ -702,10 +710,28 @@ public class MainActivity extends Activity {
             copy.setTextSize(12);
             copy.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    ClipboardManager cm = (ClipboardManager)
+                    final ClipboardManager cm = (ClipboardManager)
                             getSystemService(Context.CLIPBOARD_SERVICE);
-                    cm.setPrimaryClip(ClipData.newPlainText("password", r[2]));
-                    toast("نُسخت كلمة سر " + r[0]);
+                    ClipData clip = ClipData.newPlainText("password", r[2]);
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        PersistableBundle extras = new PersistableBundle();
+                        extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+                        clip.getDescription().setExtras(extras);
+                    }
+                    cm.setPrimaryClip(clip);
+                    toast("نُسخت كلمة سر " + r[0] + " — تُمسح من الحافظة بعد 30 ثانية");
+                    new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                        public void run() {
+                            try {
+                                ClipData cur = cm.getPrimaryClip();
+                                if (cur != null && cur.getItemCount() > 0
+                                        && r[2].equals(String.valueOf(cur.getItemAt(0).getText()))) {
+                                    if (Build.VERSION.SDK_INT >= 28) cm.clearPrimaryClip();
+                                    else cm.setPrimaryClip(ClipData.newPlainText("", ""));
+                                }
+                            } catch (Exception ignored) { }
+                        }
+                    }, 30000);
                 }
             });
             row.addView(copy);
@@ -775,9 +801,10 @@ public class MainActivity extends Activity {
     }
 
     void decrypt() {
+        File keyFile = null;
         try {
             if (loginsUri == null || keyUri == null) { toast("اختر الملفين أولاً"); return; }
-            File keyFile = copyToCache(keyUri, "key4.db");
+            keyFile = copyToCache(keyUri, "key4.db");
             String json = new String(readAll(loginsUri), StandardCharsets.UTF_8);
             rows = Decryptor.decryptAll(keyFile, json, passBox.getText().toString());
             badgeDone(badge3);
@@ -785,6 +812,9 @@ public class MainActivity extends Activity {
             showResults();
         } catch (Exception e) {
             status.setText("خطأ: " + e.getMessage());
+        } finally {
+            if (keyFile != null) secureDelete(keyFile);
+            if (passBox != null) passBox.setText("");
         }
     }
 
